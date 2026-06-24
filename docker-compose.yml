@@ -1,0 +1,71 @@
+version: "3.9"
+
+# ── Custom bridge network (isolated) ─────────────────────────────────────────
+networks:
+  notes_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+# ── Named volume for Postgres data persistence ───────────────────────────────
+volumes:
+  postgres_data:
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: notes_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: notes_user
+      POSTGRES_PASSWORD: notes_pass
+      POSTGRES_DB: notes_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - notes_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notes_user -d notes_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # DB port NOT exposed to host — only reachable inside notes_net
+    expose:
+      - "5432"
+
+  # ── FastAPI application ─────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: notes_api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://notes_user:notes_pass@db:5432/notes_db
+    ports:
+      - "8000:8000"
+    networks:
+      - notes_net
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # ── One-shot test runner ────────────────────────────────────────────────────
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    container_name: notes_test
+    environment:
+      DATABASE_URL: postgresql://notes_user:notes_pass@db:5432/notes_db
+    networks:
+      - notes_net
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles:
+      - test   # only started with: docker compose --profile test up test
